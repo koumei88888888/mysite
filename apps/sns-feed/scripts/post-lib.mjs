@@ -238,6 +238,49 @@ export function countThreadNodes(nodes) {
   return (nodes || []).reduce((sum, n) => sum + 1 + countThreadNodes(n.replies), 0);
 }
 
+function nodeKey(node) {
+  return extractXId(node.url) || (node.url || '').trim();
+}
+
+// 保存済みのツリー(storedNodes)に、最新の取得結果(freshNodes)を足し合わせる。
+// - 両方にあるノード: 本文・メディア等は最新の内容にし、配下を再帰的に足し合わせる
+// - 最新にだけあるノード: 追加（＝ツリーが伸びた分）
+// - 保存済みにだけあるノード: 消さずに残す（古いアーカイブに差し戻した時などに掲載済みの分を失わないため）
+export function mergeThreadNodes(storedNodes, freshNodes) {
+  const stored = storedNodes || [];
+  const fresh = freshNodes || [];
+  const storedByKey = new Map(stored.map(n => [nodeKey(n), n]));
+  const freshKeys = new Set(fresh.map(nodeKey));
+  const merged = fresh.map(f => {
+    const s = storedByKey.get(nodeKey(f));
+    return s ? { ...f, replies: mergeThreadNodes(s.replies, f.replies) } : f;
+  });
+  for (const s of stored) {
+    if (!freshKeys.has(nodeKey(s))) merged.push(s);
+  }
+  // 日付順（同じ日付なら元の順序を保つ安定ソート）
+  return merged
+    .map((n, i) => ({ n, i }))
+    .sort((a, b) => (a.n.date || '').localeCompare(b.n.date || '') || a.i - b.i)
+    .map(x => x.n);
+}
+
+// ツリーの末端（返信が付いていない投稿）のうち、最も新しいものを返す。
+// スレッドの続きを TweetDetail で取り込む時に「次に開くべきツイート」になる。
+export function latestLeaf(nodes) {
+  let best = null;
+  (function walk(list) {
+    for (const n of list || []) {
+      if (!n.replies || n.replies.length === 0) {
+        if (!best || (n.date || '') >= (best.date || '')) best = n;
+      } else {
+        walk(n.replies);
+      }
+    }
+  })(nodes);
+  return best;
+}
+
 // freshNodes（最新の取得結果）の中に、storedNodes（保存済み）にはまだ無いノードが
 // いくつあるかを再帰的に数える（URLで同一ノードを対応付け、無いものだけを新規として加算）。
 // 新規ノードはその配下も丸ごと新規扱いになる。
